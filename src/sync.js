@@ -284,6 +284,12 @@ function adopt(remote) {
 }
 async function upload(remote) {
   const active = config;
+  // Nach einer entfernten Datei kann auch der übergeordnete Ordner fehlen.
+  // Die Datei selbst wird weiterhin nur mit If-None-Match neu angelegt.
+  if (!remote.exists) {
+    await ensureFolders(active);
+    if (config !== active) return false;
+  }
   const snapshot = JSON.stringify(data);
   const response = await request(
     "PUT",
@@ -299,6 +305,10 @@ async function upload(remote) {
   if (response.status === 412 || response.status === 409) {
     return false;
   }
+  if (response.status === 404)
+    throw new Error(
+      "Nextcloud findet den Zielpfad nicht (HTTP 404). Bitte Benutzername sowie Zugriff auf GoalHarvest/data prüfen und erneut versuchen.",
+    );
   if (!response.ok)
     throw new Error(
       `Speichern in Nextcloud fehlgeschlagen (HTTP ${response.status}).`,

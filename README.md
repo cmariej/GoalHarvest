@@ -15,7 +15,7 @@ npm start
 
 Die App ist dann unter `http://localhost:4173` erreichbar. Der Server wird mit `Strg+C` beendet. JavaScript-Module werden beim direkten Öffnen der `index.html` über `file://` von Browsern normalerweise blockiert.
 
-Für die Veröffentlichung unter **Settings → Pages → Build and deployment → Source** einmalig **GitHub Actions** auswählen. Der Workflow in `.github/workflows/deploy.yml` veröffentlicht danach jeden Push auf `main`; er kann auch unter **Actions → Deploy to GitHub Pages → Run workflow** manuell gestartet werden. Ein Build-Schritt oder zusätzliches Secret ist nicht erforderlich. Den Status und die tatsächliche Seitenadresse zeigt der Workflow auf GitHub an.
+Die veröffentlichte App ist unter **https://goalharvest.jung-privat.de/** erreichbar. GitHub Pages ist für die Veröffentlichung aus dem Hauptverzeichnis des Branches `main` eingerichtet; die Datei `CNAME` enthält die Domain. Alternativ ist der Workflow in `.github/workflows/deploy.yml` für die Veröffentlichung mit GitHub Actions vorbereitet. Die Custom Domain muss zusätzlich in den GitHub-Pages-Einstellungen eingetragen sein.
 
 Für die Installation als App und Offline-Unterstützung ist HTTPS erforderlich; GitHub Pages stellt HTTPS bereit.
 
@@ -35,14 +35,16 @@ Die Zugangsdaten einschließlich App-Passwort werden im Browser auf dem jeweilig
 
 **Voraussetzung für GitHub Pages:** Der Nextcloud-Server muss browserseitige WebDAV-Anfragen von der Origin der App über CORS erlauben. Die Freigabe muss unter anderem `GET`, `PUT`, `MKCOL`, `MOVE`, `OPTIONS`, `Authorization`, `Content-Type`, `If-Match`, `If-None-Match`, `Destination` und `Overwrite` erlauben und den Antwortheader `ETag` freigeben. Die notwendige Konfiguration hängt von der Nextcloud-Installation beziehungsweise dem vorgeschalteten Webserver ab. Ohne passende CORS-Freigabe kann GitHub Pages nicht direkt auf Nextcloud zugreifen. Ein eigener Proxy ist in diesem Projekt nicht enthalten.
 
-Eine Möglichkeit ist die Nextcloud-App **WebAppPassword**: Als Administratorin installieren und in ihren Administrationseinstellungen unter den erlaubten WebDAV/CalDAV-Origins `https://cmariej.github.io` eintragen. Die Origin enthält weder den Repository-Namen noch einen abschließenden Schrägstrich. Für den lokalen Entwicklungsserver muss dessen Origin bei Bedarf separat freigegeben werden. Anschließend unter den persönlichen Nextcloud-Sicherheitseinstellungen ein eigenes App-Passwort für GoalHarvest erzeugen und dieses auf jedem Gerät in GoalHarvest hinterlegen. App-Passwörter nicht im Repository speichern.
+Eine Möglichkeit ist die Nextcloud-App **WebAppPassword**: Als Administratorin installieren und in ihren Administrationseinstellungen unter den erlaubten WebDAV/CalDAV-Origins `https://goalharvest.jung-privat.de` eintragen. Die Origin enthält keinen abschließenden Schrägstrich. Für den lokalen Entwicklungsserver muss dessen Origin bei Bedarf separat freigegeben werden. Anschließend unter den persönlichen Nextcloud-Sicherheitseinstellungen ein eigenes App-Passwort für GoalHarvest erzeugen und dieses auf jedem Gerät in GoalHarvest hinterlegen. App-Passwörter nicht im Repository speichern.
+
+Beim Wechsel von `cmariej.github.io` zur eigenen Domain verwendet der Browser einen separaten lokalen Speicher. Falls die bisherige App noch geöffnet ist, dort vor dem Schließen oder Neuladen sicherstellen, dass der aktuelle Stand mit Nextcloud synchronisiert ist; die alte Adresse leitet inzwischen zur neuen Domain weiter. Anschließend die Nextcloud-Verbindung unter der neuen Adresse auf jedem Gerät erneut einrichten und den geladenen Datenstand prüfen. Eine vorhandene Home-Bildschirm-Verknüpfung auf dem iPhone oder iPad danach von der neuen Adresse aus neu hinzufügen.
 
 Für lokale Tests muss zusätzlich die tatsächlich im Browser verwendete Adresse freigegeben werden: `http://127.0.0.1:4173` oder `http://localhost:4173`. Diese beiden Adressen gelten als unterschiedliche Origins. Sie können zusätzlich zur GitHub-Pages-Origin eingetragen werden.
 
 Die anonymen CORS-Vorabfragen lassen sich ohne Zugangsdaten prüfen mit:
 
 ```bash
-node scripts/check-nextcloud-cors.mjs https://cloud.example.com https://cmariej.github.io
+node scripts/check-nextcloud-cors.mjs https://cloud.example.com https://goalharvest.jung-privat.de
 ```
 
 Dieser Test überprüft nur die Vorabfreigabe. Die Anmeldung und der tatsächliche Datei-Zugriff müssen anschließend in GoalHarvest geprüft werden.

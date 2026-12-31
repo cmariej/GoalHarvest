@@ -279,6 +279,68 @@ test("Gelöschte Cloud-Datei wird nicht durch eine veraltete Datei ersetzt", asy
   legacy = null;
 });
 
+test("Beim Wiederherstellen werden fehlende Cloud-Ordner angelegt", async () => {
+  const initial = {
+    version: 1,
+    updatedAt: "2026-03-01T10:00:00.000Z",
+    goals: [{ id: "g", title: "Mein Ziel", tasks: [], results: [] }],
+  };
+  model.setData(initial);
+  remote = structuredClone(initial);
+  legacy = null;
+  revision++;
+  await client.connectSync("https://cloud.example.test", "clara", "testpasswort");
+  remote = null;
+  revision++;
+  await client.sync();
+  assert.equal(client.syncState().kind, "conflict");
+
+  const originalFetch = globalThis.fetch;
+  const folders = [];
+  globalThis.fetch = async (url, options) => {
+    if (options.method === "MKCOL") folders.push(new URL(url).pathname);
+    if (options.method === "PUT" && folders.length !== 2)
+      return new Response(null, { status: 404 });
+    return originalFetch(url, options);
+  };
+  try {
+    await client.resolveSync("local");
+    assert.deepEqual(folders.map((path) => path.split("/clara/")[1]), [
+      "GoalHarvest",
+      "GoalHarvest/data",
+    ]);
+    assert.equal(client.syncState().kind, "synced");
+    assert.equal(remote.goals[0].title, "Mein Ziel");
+  } finally {
+    globalThis.fetch = originalFetch;
+    client.disconnectSync();
+  }
+});
+
+test("Eine beim Wiederherstellen neu angelegte Datei wird nicht überschrieben", async () => {
+  const initial = {
+    version: 1,
+    updatedAt: "2026-03-01T10:00:00.000Z",
+    goals: [{ id: "g", title: "Lokal", tasks: [], results: [] }],
+  };
+  model.setData(initial);
+  remote = structuredClone(initial);
+  revision++;
+  await client.connectSync("https://cloud.example.test", "clara", "testpasswort");
+  remote = null;
+  revision++;
+  await client.sync();
+  concurrentRemote = {
+    version: 1,
+    goals: [{ id: "other", title: "Anderes Gerät", tasks: [], results: [] }],
+  };
+  await client.resolveSync("local");
+  assert.equal(client.syncState().kind, "conflict");
+  assert.equal(remote.goals[0].title, "Anderes Gerät");
+  assert.equal(model.data.goals[0].title, "Lokal");
+  client.disconnectSync();
+});
+
 test("Konfliktvergleich zeigt die aktuellen Werte beider Altstände", async () => {
   const result = (value) => ({
     id: "r",
