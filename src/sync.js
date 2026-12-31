@@ -55,6 +55,8 @@ function conflictDetails(remote) {
   return {
     local: describe(data),
     cloud: remote?.exists ? describe(remote.data) : null,
+    cloudEtag: remote?.etag ?? null,
+    localSnapshot: JSON.stringify(data),
   };
 }
 export function syncState() {
@@ -92,17 +94,28 @@ function endpoint(c, path = DATA_FILE) {
   return url.href;
 }
 async function request(method, headers = {}, body, path = DATA_FILE) {
-  return fetch(endpoint(config, path), {
-    method,
-    headers: {
-      Authorization: basicAuth(config.username, config.password),
-      ...headers,
-    },
-    body,
-    cache: "no-store",
-    credentials: "omit",
-    redirect: "error",
-  });
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 20000);
+  try {
+    return await fetch(endpoint(config, path), {
+      method,
+      headers: {
+        Authorization: basicAuth(config.username, config.password),
+        ...headers,
+      },
+      body,
+      cache: "no-store",
+      credentials: "omit",
+      redirect: "error",
+      signal: controller.signal,
+    });
+  } catch (error) {
+    if (error.name === "AbortError")
+      throw new Error("Nextcloud antwortet nicht. Bitte erneut versuchen.");
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 async function readRemote(path = DATA_FILE) {
   const response = await request("GET", {}, undefined, path);
@@ -203,6 +216,9 @@ async function prepareRemote(active) {
     return config.migrationPending
       ? verifyCopiedLegacy(active, remote)
       : remote;
+  // Eine früher synchronisierte Datei darf nicht durch einen alten Bestand
+  // stillschweigend ersetzt werden, wenn sie zwischenzeitlich entfernt wurde.
+  if (config.etag && !config.migrationPending) return remote;
   const legacy = await readRemote(LEGACY_FILE);
   if (config !== active) throw new Error("Verbindung wurde geändert.");
   await ensureFolders(active);
@@ -451,13 +467,46 @@ export async function sync() {
   }
 }
 export async function resolveSync(choice) {
-  if (!config || running) return;
+  if (
+    !config ||
+    running ||
+    state.kind !== "conflict" ||
+    (choice !== "local" && choice !== "cloud")
+  )
+    return;
   running = true;
   const active = config;
+  const previous = state;
+  let remote;
+  setState(
+    "syncing",
+    choice === "local"
+      ? "Stand wird hochgeladen …"
+      : "Cloud-Stand wird übernommen …",
+  );
   try {
-    const remote = await prepareRemote(active);
+    remote = await prepareRemote(active);
     if (config !== active) return;
-    if (choice !== "local" && choice !== "cloud") return;
+    // Eine Antwort kann verloren gehen, obwohl Nextcloud bereits gespeichert hat.
+    if (remote.exists && same(data, remote.data)) {
+      config.etag = remote.etag;
+      config.dirty = false;
+      config.lastSync = new Date().toISOString();
+      storeConfig();
+      setState("synced", "Mit Nextcloud synchronisiert");
+      return;
+    }
+    if (
+      previous.cloudEtag !== (remote.etag ?? null) ||
+      previous.localSnapshot !== JSON.stringify(data)
+    ) {
+      setState(
+        "conflict",
+        "Ein Datenstand hat sich seit der Anzeige geändert. Bitte nochmals prüfen.",
+        conflictDetails(remote),
+      );
+      return;
+    }
     if (choice === "cloud") {
       if (!remote.exists)
         throw new Error("Die Cloud-Datei existiert nicht mehr.");
@@ -484,7 +533,20 @@ export async function resolveSync(choice) {
     }
   } catch (error) {
     if (config === active)
-      setState("conflict", `Konflikt weiterhin offen: ${error.message}`);
+      setState(
+        "conflict",
+        error instanceof TypeError
+          ? `Verbindung fehlgeschlagen. Prüfe Internet und die WebDAV-Freigabe für ${globalThis.location?.origin || "diese App-Adresse"} in Nextcloud.`
+          : `Konflikt weiterhin offen: ${error.message || "Verbindung prüfen."}`,
+        remote
+          ? conflictDetails(remote)
+          : {
+              local: previous.local,
+              cloud: previous.cloud,
+              cloudEtag: previous.cloudEtag,
+              localSnapshot: previous.localSnapshot,
+            },
+      );
   } finally {
     running = false;
   }

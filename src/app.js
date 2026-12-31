@@ -134,8 +134,7 @@ document.addEventListener("click", (e) => {
     if (confirm("Den lokalen Stand durch den Cloud-Stand ersetzen?"))
       resolveSync("cloud");
   } else if (action === "sync-use-local") {
-    if (confirm("Den Cloud-Stand durch den lokalen Stand ersetzen?"))
-      resolveSync("local");
+    resolveSync("local");
   } else if (action === "export") {
     const blob = new Blob([JSON.stringify(data, null, 2)], {
         type: "application/json",

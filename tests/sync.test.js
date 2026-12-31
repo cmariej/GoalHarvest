@@ -158,6 +158,127 @@ test("Einmalige Wahl des lokalen Altstands versieht beide Seiten mit einer Ände
   client.disconnectSync();
 });
 
+test("Ein fehlgeschlagener Upload bleibt sichtbar und kann wiederholt werden", async () => {
+  model.setData({ version: 1, goals: [{ id: "local", title: "Lokal", tasks: [], results: [] }] });
+  remote = { version: 1, goals: [{ id: "cloud", title: "Cloud", tasks: [], results: [] }] };
+  revision++;
+  await client.connectSync("https://cloud.example.test", "clara", "testpasswort");
+  assert.equal(client.syncState().kind, "conflict");
+  const normalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, options) => {
+    if (options.method === "PUT") throw new TypeError("Failed to fetch");
+    return normalFetch(url, options);
+  };
+  try {
+    await client.resolveSync("local");
+    assert.equal(client.syncState().kind, "conflict");
+    assert.match(client.syncState().message, /Verbindung fehlgeschlagen/);
+    assert.equal(client.syncState().local.titles[0], "Lokal");
+    assert.equal(client.syncState().cloud.titles[0], "Cloud");
+    assert.equal(remote.goals[0].title, "Cloud");
+  } finally {
+    globalThis.fetch = normalFetch;
+  }
+  await client.resolveSync("local");
+  assert.equal(client.syncState().kind, "synced");
+  assert.equal(remote.goals[0].title, "Lokal");
+  client.disconnectSync();
+});
+
+test("Manuelle Auswahl überschreibt keinen inzwischen geänderten Cloud-Stand", async () => {
+  model.setData({ version: 1, goals: [{ id: "local", title: "Lokal", tasks: [], results: [] }] });
+  remote = { version: 1, goals: [{ id: "cloud", title: "Cloud", tasks: [], results: [] }] };
+  revision++;
+  await client.connectSync("https://cloud.example.test", "clara", "testpasswort");
+  assert.equal(client.syncState().kind, "conflict");
+  remote.goals[0].title = "Zwischenzeitlich geändert";
+  revision++;
+  await client.resolveSync("local");
+  assert.equal(client.syncState().kind, "conflict");
+  assert.match(client.syncState().message, /nochmals prüfen/);
+  assert.equal(client.syncState().cloud.titles[0], "Zwischenzeitlich geändert");
+  assert.equal(remote.goals[0].title, "Zwischenzeitlich geändert");
+  await client.resolveSync("local");
+  assert.equal(remote.goals[0].title, "Lokal");
+  client.disconnectSync();
+});
+
+test("Verlorene Upload-Antwort nach Konfliktlösung wird beim Wiederholen erkannt", async () => {
+  model.setData({ version: 1, goals: [{ id: "local", title: "Lokal", tasks: [], results: [] }] });
+  remote = { version: 1, goals: [{ id: "cloud", title: "Cloud", tasks: [], results: [] }] };
+  revision++;
+  await client.connectSync("https://cloud.example.test", "clara", "testpasswort");
+  failAfterPut = true;
+  await client.resolveSync("local");
+  assert.equal(client.syncState().kind, "conflict");
+  assert.equal(remote.goals[0].title, "Lokal");
+  await client.resolveSync("local");
+  assert.equal(client.syncState().kind, "synced");
+  client.disconnectSync();
+});
+
+test("Änderungen während eines Uploads bleiben vorgemerkt", async () => {
+  const initial = { version: 1, updatedAt: "2026-03-01T10:00:00.000Z", goals: [{ id: "g", title: "Start", tasks: [], results: [] }] };
+  model.setData(initial);
+  remote = structuredClone(initial);
+  revision++;
+  await client.connectSync("https://cloud.example.test", "clara", "testpasswort");
+  model.data.goals[0].title = "Erste Änderung";
+  model.data.updatedAt = "2026-03-02T10:00:00.000Z";
+  client.markDirty();
+  const normalFetch = globalThis.fetch;
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  let started;
+  const putStarted = new Promise((resolve) => { started = resolve; });
+  globalThis.fetch = async (url, options) => {
+    if (options.method === "PUT") {
+      started();
+      await gate;
+    }
+    return normalFetch(url, options);
+  };
+  try {
+    const pending = client.sync();
+    await putStarted;
+    model.data.goals[0].title = "Zweite Änderung";
+    model.data.updatedAt = "2026-03-03T10:00:00.000Z";
+    client.markDirty();
+    release();
+    await pending;
+    assert.equal(remote.goals[0].title, "Erste Änderung");
+    assert.match(client.syncState().message, /Weitere Änderungen/);
+  } finally {
+    release();
+    globalThis.fetch = normalFetch;
+  }
+  await client.sync();
+  assert.equal(remote.goals[0].title, "Zweite Änderung");
+  client.disconnectSync();
+});
+
+test("Gelöschte Cloud-Datei wird nicht durch eine veraltete Datei ersetzt", async () => {
+  const initial = { version: 1, updatedAt: "2026-03-01T10:00:00.000Z", goals: [{ id: "g", title: "Aktuell", tasks: [], results: [] }] };
+  model.setData(initial);
+  remote = structuredClone(initial);
+  legacy = null;
+  revision++;
+  await client.connectSync("https://cloud.example.test", "clara", "testpasswort");
+  remote = null;
+  legacy = { version: 1, goals: [{ id: "old", title: "Veraltet", tasks: [], results: [] }] };
+  revision++;
+  await client.sync();
+  assert.equal(client.syncState().kind, "conflict");
+  assert.equal(remote, null);
+  assert.equal(legacy.goals[0].title, "Veraltet");
+  assert.equal(model.data.goals[0].title, "Aktuell");
+  await client.resolveSync("local");
+  assert.equal(remote.goals[0].title, "Aktuell");
+  assert.equal(legacy.goals[0].title, "Veraltet");
+  client.disconnectSync();
+  legacy = null;
+});
+
 test("Konfliktvergleich zeigt die aktuellen Werte beider Altstände", async () => {
   const result = (value) => ({
     id: "r",
