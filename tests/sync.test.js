@@ -596,6 +596,85 @@ for (const status of [409, 412]) {
   });
 }
 
+for (const encoding of ["gzip", "br"]) {
+  test(`Komprimierter ${encoding}-ETag funktioniert beim bedingten Upload`, async () => {
+    const initial = {
+      version: 1,
+      updatedAt: "2026-03-01T10:00:00.000Z",
+      goals: [{ id: "g", title: "Start", tasks: [], results: [] }],
+    };
+    remote = structuredClone(initial);
+    model.setData(initial);
+    revision++;
+    const originalFetch = globalThis.fetch;
+    const writtenTags = [];
+    globalThis.fetch = async (url, options) => {
+      if (options.method === "PUT") writtenTags.push(options.headers["If-Match"]);
+      const response = await originalFetch(url, options);
+      if (options.method === "GET" && response.ok) {
+        const headers = new Headers(response.headers);
+        headers.set("ETag", headers.get("ETag").replace(/"$/, `-${encoding}"`));
+        return new Response(await response.text(), { status: 200, headers });
+      }
+      return response;
+    };
+    try {
+      await client.connectSync("https://cloud.example.test", "clara", "testpasswort");
+      model.data.goals[0].tasks.push({ id: "t", text: "Aufgabe", done: false });
+      model.data.updatedAt = "2026-03-02T10:00:00.000Z";
+      client.markDirty();
+      await client.sync();
+      assert.equal(client.syncState().kind, "synced");
+      assert.equal(remote.goals[0].tasks[0].text, "Aufgabe");
+      assert.match(writtenTags[0], new RegExp(`-${encoding}"$`));
+      assert.equal(writtenTags[1], writtenTags[0].replace(`-${encoding}"`, '"'));
+    } finally {
+      globalThis.fetch = originalFetch;
+      client.disconnectSync();
+    }
+  });
+}
+
+test("Komprimierungs-Fallback überschreibt keine zwischenzeitlich geänderte Datei", async () => {
+  const initial = {
+    version: 1,
+    updatedAt: "2026-03-01T10:00:00.000Z",
+    goals: [{ id: "g", title: "Start", tasks: [], results: [] }],
+  };
+  remote = structuredClone(initial);
+  model.setData(initial);
+  revision++;
+  const originalFetch = globalThis.fetch;
+  let modified = false;
+  globalThis.fetch = async (url, options) => {
+    if (options.method === "PUT" && !options.headers["If-Match"]?.includes("-gzip") && !modified) {
+      modified = true;
+      remote = { ...structuredClone(initial), updatedAt: "2026-03-03T10:00:00.000Z" };
+      remote.goals[0].title = "Anderes Gerät";
+      revision++;
+    }
+    const response = await originalFetch(url, options);
+    if (options.method === "GET" && response.ok) {
+      const headers = new Headers(response.headers);
+      headers.set("ETag", headers.get("ETag").replace(/"$/, '-gzip"'));
+      return new Response(await response.text(), { status: 200, headers });
+    }
+    return response;
+  };
+  try {
+    await client.connectSync("https://cloud.example.test", "clara", "testpasswort");
+    model.data.goals[0].title = "Lokal";
+    model.data.updatedAt = "2026-03-02T10:00:00.000Z";
+    client.markDirty();
+    await client.sync();
+    assert.equal(remote.goals[0].title, "Anderes Gerät");
+    assert.equal(model.data.goals[0].title, "Anderes Gerät");
+  } finally {
+    globalThis.fetch = originalFetch;
+    client.disconnectSync();
+  }
+});
+
 test("Eine durch Nextcloud gesperrte Datei wird verständlich angezeigt", async () => {
   const initial = {
     version: 1,

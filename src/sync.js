@@ -134,6 +134,25 @@ async function readRemote(path = DATA_FILE) {
     );
   return { exists: true, etag, data: normalizeData(remote) };
 }
+async function conditionalRequest(method, headers, body, path = DATA_FILE) {
+  const active = config;
+  let response = await request(method, headers, body, path);
+  const match = headers["If-Match"]?.match(/^"(.+)-(gzip|br)"$/);
+  if (response.status !== 412 || !match || config !== active) return response;
+
+  // Manche Webserver hängen bei komprimierten GET-Antworten eine Kodierung
+  // an den ETag an, erwarten bei If-Match aber den ursprünglichen ETag.
+  const current = await readRemote(path);
+  if (config !== active || !current.exists || current.etag !== headers["If-Match"])
+    return response;
+  response = await request(
+    method,
+    { ...headers, "If-Match": `"${match[1]}"` },
+    body,
+    path,
+  );
+  return response;
+}
 function canonical(value) {
   if (Array.isArray(value)) return value.map(canonical);
   if (value && typeof value === "object") {
@@ -189,7 +208,7 @@ async function verifyCopiedLegacy(active, target) {
       storeConfig();
       return target;
     }
-    const response = await request(
+    const response = await conditionalRequest(
       "PUT",
       { "Content-Type": "application/json", "If-Match": target.etag },
       JSON.stringify(source.data),
@@ -224,7 +243,7 @@ async function prepareRemote(active) {
   await ensureFolders(active);
   if (!legacy.exists) return remote;
   if (config !== active) throw new Error("Verbindung wurde geändert.");
-  const moved = await request(
+  const moved = await conditionalRequest(
     "MOVE",
     { Destination: endpoint(config), Overwrite: "F", "If-Match": legacy.etag },
     undefined,
@@ -291,7 +310,7 @@ async function upload(remote) {
     if (config !== active) return { ok: false, reason: "connection" };
   }
   const snapshot = JSON.stringify(data);
-  const response = await request(
+  const response = await conditionalRequest(
     "PUT",
     {
       "Content-Type": "application/json",
