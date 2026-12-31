@@ -303,6 +303,17 @@ async function upload(remote) {
   );
   if (config !== active) return;
   if (response.status === 412 || response.status === 409) {
+    // Ein HTTP-Konflikt bedeutet nicht zwangsläufig, dass sich die Datei
+    // geändert hat (z. B. kann Nextcloud den Schreibvorgang ablehnen).
+    const current = await readRemote();
+    if (config !== active) return false;
+    if (
+      current.exists === remote.exists &&
+      (!current.exists || current.etag === remote.etag)
+    )
+      throw new Error(
+        `Nextcloud hat das Speichern abgelehnt (HTTP ${response.status}), obwohl sich die Dateiversion nicht geändert hat. Bitte Berechtigungen, Dateisperren und den Zielordner prüfen.`,
+      );
     return false;
   }
   if (response.status === 404)
@@ -460,7 +471,7 @@ export async function sync() {
     }
     setState(
       "error",
-      "Die Datei wurde mehrfach gleichzeitig geändert. Die Synchronisation wird erneut versucht.",
+      "Die Cloud-Datei hat sich während des Abgleichs mehrfach verändert. Die Synchronisation wird erneut versucht.",
     );
     scheduleSync(3000);
   } catch (error) {

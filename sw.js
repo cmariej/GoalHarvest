@@ -1,4 +1,4 @@
-﻿const CACHE = "goalharvest-v49";
+﻿const CACHE = "goalharvest-v50";
 const ASSETS = [
   "./",
   "./index.html",

@@ -558,6 +558,44 @@ test("Gleichzeitige Cloud-Änderung wird nach Versionskonflikt erneut verglichen
   client.disconnectSync();
 });
 
+for (const status of [409, 412]) {
+  test(`HTTP ${status} ohne geänderte Datei wird nicht als gleichzeitige Änderung ausgegeben`, async () => {
+    const initial = {
+      version: 1,
+      updatedAt: "2026-03-01T10:00:00.000Z",
+      goals: [{ id: "g", title: "Start", tasks: [], results: [] }],
+    };
+    remote = structuredClone(initial);
+    model.setData(initial);
+    revision++;
+    await client.connectSync("https://cloud.example.test", "clara", "testpasswort");
+    model.data.goals[0].tasks.push({ id: "t", text: "Neue Aufgabe", done: false });
+    model.data.updatedAt = "2026-03-02T10:00:00.000Z";
+    client.markDirty();
+    const originalFetch = globalThis.fetch;
+    let attempts = 0;
+    globalThis.fetch = async (url, options) => {
+      if (options.method === "PUT") {
+        attempts++;
+        return new Response(null, { status });
+      }
+      return originalFetch(url, options);
+    };
+    try {
+      await client.sync();
+      assert.equal(attempts, 1);
+      assert.equal(client.syncState().kind, "error");
+      assert.match(client.syncState().message, new RegExp(`HTTP ${status}`));
+      assert.match(client.syncState().message, /Dateiversion nicht geändert/);
+      assert.equal(model.data.goals[0].tasks[0].text, "Neue Aufgabe");
+      assert.deepEqual(remote.goals[0].tasks, []);
+    } finally {
+      globalThis.fetch = originalFetch;
+      client.disconnectSync();
+    }
+  });
+}
+
 test("Unterbrochene Antwort nach erfolgreichem Speichern verursacht keinen Scheinkonflikt", async () => {
   const initial = {
     version: 1,
