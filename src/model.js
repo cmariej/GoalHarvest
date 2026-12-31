@@ -108,11 +108,62 @@ export function id() {
     ? crypto.randomUUID()
     : Date.now().toString(36) + Math.random().toString(36).slice(2);
 }
+export function currentEntry(r) {
+  return [...r.history].sort((a, b) => a.date.localeCompare(b.date)).at(-1);
+}
 export function latest(r) {
-  return (
-    [...r.history].sort((a, b) => a.date.localeCompare(b.date)).at(-1)?.value ??
-    r.start
+  return currentEntry(r)?.value ?? r.start;
+}
+export function sortGoalsByRecentValue(goals) {
+  const lastChange = (goal) => {
+    const recorded = Date.parse(goal.lastValueUpdatedAt);
+    if (Number.isFinite(recorded)) return recorded;
+    // Ältere Daten enthalten nur das Datum des Messwerts, keine Änderungszeit.
+    return goal.results.reduce((latestDate, result) => {
+      const entry = currentEntry(result);
+      const day = entry ? Date.parse(`${entry.date}T00:00:00Z`) : NaN;
+      return Number.isFinite(day) ? Math.max(latestDate, day) : latestDate;
+    }, 0);
+  };
+  return [...goals].sort((a, b) => lastChange(b) - lastChange(a));
+}
+export function sortGoalsAlphabetically(goals) {
+  const collator = new Intl.Collator("de", {
+    sensitivity: "base",
+    numeric: true,
+  });
+  return [...goals].sort((a, b) => collator.compare(a.title, b.title));
+}
+export function sortGoalTasks(tasks) {
+  const collator = new Intl.Collator("de", {
+    sensitivity: "base",
+    numeric: true,
+  });
+  return [...tasks].sort((a, b) => collator.compare(a.text, b.text));
+}
+export function sortAllTasks(goals, order = []) {
+  const tasks = goals.flatMap((goal) =>
+    goal.tasks.map((task) => ({ goal, task })),
   );
+  const positions = new Map();
+  if (Array.isArray(order)) {
+    order.forEach((entry, index) => {
+      if (
+        typeof entry?.goalId !== "string" ||
+        typeof entry?.taskId !== "string"
+      )
+        return;
+      const key = JSON.stringify([entry.goalId, entry.taskId]);
+      if (!positions.has(key)) positions.set(key, index);
+    });
+  }
+  return tasks.sort((a, b) => {
+    const position = (item) =>
+      positions.get(JSON.stringify([item.goal.id, item.task.id])) ?? Infinity;
+    const first = position(a),
+      second = position(b);
+    return first === second ? 0 : first - second;
+  });
 }
 export function progress(r) {
   if (r.target === r.start) return latest(r) === r.target ? 100 : 0;
@@ -170,6 +221,13 @@ export function goalProgress(g) {
     : 0;
 }
 export let data = load();
+export function touchData(now = Date.now()) {
+  const previous = Date.parse(data.updatedAt);
+  const timestamp = Number.isFinite(previous)
+    ? Math.max(now, previous + 1)
+    : now;
+  data.updatedAt = new Date(timestamp).toISOString();
+}
 export let view = "home";
 export let selected = null;
 export function setData(value) {

@@ -42,7 +42,9 @@ function basicAuth(username, password) {
   const bytes = new TextEncoder().encode(`${username}:${password}`);
   return `Basic ${btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join(""))}`;
 }
-function endpoint(c) {
+const DATA_FILE = "GoalHarvest/data/GoalHarvest.json";
+const LEGACY_FILE = "GoalHarvest.json";
+function endpoint(c, path = DATA_FILE) {
   const url = new URL(c.url);
   if (
     url.protocol !== "https:" ||
@@ -54,11 +56,11 @@ function endpoint(c) {
     throw new Error(
       "Bitte eine HTTPS-Adresse ohne Zugangsdaten, Parameter oder Fragment angeben.",
     );
-  url.pathname = `${url.pathname.replace(/\/+$/, "")}/remote.php/dav/files/${encodeURIComponent(c.username)}/GoalHarvest.json`;
+  url.pathname = `${url.pathname.replace(/\/+$/, "")}/remote.php/dav/files/${encodeURIComponent(c.username)}/${path.split("/").map(encodeURIComponent).join("/")}`;
   return url.href;
 }
-async function request(method, headers = {}, body) {
-  return fetch(endpoint(config), {
+async function request(method, headers = {}, body, path = DATA_FILE) {
+  return fetch(endpoint(config, path), {
     method,
     headers: {
       Authorization: basicAuth(config.username, config.password),
@@ -70,8 +72,8 @@ async function request(method, headers = {}, body) {
     redirect: "error",
   });
 }
-async function readRemote() {
-  const response = await request("GET");
+async function readRemote(path = DATA_FILE) {
+  const response = await request("GET", {}, undefined, path);
   if (response.status === 404) return { exists: false, etag: null };
   if (!response.ok)
     throw new Error(`Nextcloud antwortet mit HTTP ${response.status}.`);
@@ -87,8 +89,62 @@ async function readRemote() {
     );
   return { exists: true, etag, data: normalizeData(remote) };
 }
+function canonical(value) {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (value && typeof value === "object") {
+    return Object.fromEntries(
+      Object.keys(value)
+        .sort()
+        .filter((key) => value[key] !== undefined)
+        .map((key) => [key, canonical(value[key])]),
+    );
+  }
+  return value;
+}
 function same(a, b) {
-  return JSON.stringify(a) === JSON.stringify(b);
+  const normalize = (value) => {
+    const result = normalizeData(value);
+    if (Array.isArray(result.taskOrder) && result.taskOrder.length === 0)
+      delete result.taskOrder;
+    return canonical(result);
+  };
+  return JSON.stringify(normalize(a)) === JSON.stringify(normalize(b));
+}
+async function ensureFolders(active) {
+  for (const folder of ["GoalHarvest", "GoalHarvest/data"]) {
+    if (config !== active) throw new Error("Verbindung wurde geändert.");
+    const response = await request("MKCOL", {}, undefined, folder);
+    if (!response.ok && response.status !== 405)
+      throw new Error(
+        `Nextcloud-Ordner konnte nicht angelegt werden (HTTP ${response.status}).`,
+      );
+  }
+}
+async function prepareRemote(active) {
+  const remote = await readRemote();
+  if (config !== active) throw new Error("Verbindung wurde geändert.");
+  if (remote.exists) return remote;
+  const legacy = await readRemote(LEGACY_FILE);
+  if (config !== active) throw new Error("Verbindung wurde geändert.");
+  await ensureFolders(active);
+  if (!legacy.exists) return remote;
+  if (config !== active) throw new Error("Verbindung wurde geändert.");
+  const moved = await request(
+    "MOVE",
+    { Destination: endpoint(config), Overwrite: "F", "If-Match": legacy.etag },
+    undefined,
+    LEGACY_FILE,
+  );
+  if (!moved.ok && ![404, 409, 412].includes(moved.status))
+    throw new Error(
+      `Die vorhandene Datei konnte nicht verschoben werden (HTTP ${moved.status}).`,
+    );
+  const migrated = await readRemote();
+  if (!migrated.exists)
+    throw new Error(
+      "Die vorhandene Datei wurde zwischenzeitlich geändert. Bitte erneut synchronisieren.",
+    );
+  return migrated;
 }
 function adopt(remote) {
   setData(remote.data);
@@ -113,21 +169,19 @@ async function upload(remote) {
   );
   if (config !== active) return;
   if (response.status === 412 || response.status === 409) {
-    setState(
-      "conflict",
-      "Die Cloud-Datei wurde gleichzeitig geändert. Bitte Konflikt lösen.",
-    );
-    return;
+    return false;
   }
   if (!response.ok)
     throw new Error(
       `Speichern in Nextcloud fehlgeschlagen (HTTP ${response.status}).`,
     );
-  const etag = response.headers.get("ETag");
-  if (!etag || etag.startsWith("W/"))
-    throw new Error(
-      "Speichern erfolgreich, aber der neue ETag ist nicht lesbar. Bitte CORS und ETag-Freigabe prüfen.",
-    );
+  let etag = response.headers.get("ETag");
+  if (!etag || etag.startsWith("W/")) {
+    const saved = await readRemote();
+    if (config !== active) return true;
+    if (!saved.exists || !same(JSON.parse(snapshot), saved.data)) return false;
+    etag = saved.etag;
+  }
   config.etag = etag;
   config.dirty = JSON.stringify(data) !== snapshot;
   config.lastSync = new Date().toISOString();
@@ -139,15 +193,14 @@ async function upload(remote) {
       : "Mit Nextcloud synchronisiert",
   );
   if (config.dirty) scheduleSync();
+  return true;
 }
 export function markDirty() {
   if (!config) return;
   config.dirty = true;
   storeConfig();
-  if (state.kind !== "conflict") {
-    setState("waiting", "Änderungen warten auf Synchronisation …");
-    scheduleSync();
-  }
+  setState("waiting", "Änderungen warten auf Synchronisation …");
+  scheduleSync();
 }
 export function scheduleSync(delay = 800) {
   clearTimeout(timer);
@@ -175,6 +228,12 @@ export function disconnectSync() {
   localStorage.removeItem(CONFIG_KEY);
   setState("disconnected", "Nicht verbunden");
 }
+export async function retrySync() {
+  if (!config) return;
+  if (state.kind === "conflict")
+    setState("waiting", "Synchronisation wird geprüft …");
+  await sync();
+}
 export async function sync() {
   if (!config || running || state.kind === "conflict") return;
   if (isEditing()) {
@@ -185,29 +244,69 @@ export async function sync() {
   const active = config;
   setState("syncing", "Synchronisiere …");
   try {
-    const remote = await readRemote();
-    if (config !== active) return;
-    if (!remote.exists) {
-      if (config.etag) {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const remote = await prepareRemote(active);
+      if (config !== active) return;
+      if (!remote.exists) {
+        if (config.etag) {
+          setState(
+            "conflict",
+            "Die Cloud-Datei wurde entfernt. Bitte Konflikt lösen.",
+          );
+          return;
+        }
+        if (await upload(remote)) return;
+        continue;
+      }
+      if (same(data, remote.data)) {
+        config.etag = remote.etag;
+        config.dirty = false;
+        config.lastSync = new Date().toISOString();
+        storeConfig();
+        setState("synced", "Mit Nextcloud synchronisiert");
+        return;
+      }
+      const localTime = Date.parse(data.updatedAt);
+      const remoteTime = Date.parse(remote.data.updatedAt);
+      let direction;
+      const localWithoutTime = { ...data };
+      const remoteWithoutTime = { ...remote.data };
+      delete localWithoutTime.updatedAt;
+      delete remoteWithoutTime.updatedAt;
+      const sameContent = same(localWithoutTime, remoteWithoutTime);
+      if (
+        sameContent &&
+        Number.isFinite(localTime) &&
+        !Number.isFinite(remoteTime)
+      )
+        direction = "upload";
+      else if (
+        sameContent &&
+        !Number.isFinite(localTime) &&
+        Number.isFinite(remoteTime)
+      )
+        direction = "download";
+      else if (
+        Number.isFinite(localTime) &&
+        Number.isFinite(remoteTime) &&
+        localTime !== remoteTime
+      )
+        direction = localTime > remoteTime ? "upload" : "download";
+      else if (config.etag === remote.etag && config.dirty)
+        direction = "upload";
+      else if (!config.dirty && (config.etag || data.goals.length === 0))
+        direction = "download";
+      else {
         setState(
           "conflict",
-          "Die Cloud-Datei wurde entfernt. Bitte Konflikt lösen.",
+          "Die Datenstände unterscheiden sich, aber ein eindeutiger Änderungszeitpunkt fehlt. Bitte einmalig auswählen.",
         );
         return;
       }
-      await upload(remote);
-    } else if (config.etag === remote.etag) {
-      if (config.dirty) await upload(remote);
-      else setState("synced", "Mit Nextcloud synchronisiert");
-    } else if (!config.etag && same(data, remote.data)) {
-      config.etag = remote.etag;
-      config.dirty = false;
-      storeConfig();
-      setState("synced", "Mit Nextcloud synchronisiert");
-    } else if (
-      !config.dirty &&
-      (!config.etag ? data.goals.length === 0 : true)
-    ) {
+      if (direction === "upload") {
+        if (await upload(remote)) return;
+        continue;
+      }
       if (isEditing()) {
         setState("waiting", "Synchronisation nach dem Bearbeiten …");
         scheduleSync(5000);
@@ -217,11 +316,13 @@ export async function sync() {
       config.lastSync = new Date().toISOString();
       storeConfig();
       setState("synced", "Mit Nextcloud synchronisiert");
-    } else
-      setState(
-        "conflict",
-        "Auf diesem Gerät und in Nextcloud liegen unterschiedliche Änderungen. Bitte Konflikt lösen.",
-      );
+      return;
+    }
+    setState(
+      "error",
+      "Die Datei wurde mehrfach gleichzeitig geändert. Die Synchronisation wird erneut versucht.",
+    );
+    scheduleSync(3000);
   } catch (error) {
     if (config === active)
       setState(
@@ -232,6 +333,7 @@ export async function sync() {
       );
   } finally {
     running = false;
+    if (config && config !== active) scheduleSync(0);
   }
 }
 export async function resolveSync(choice) {
@@ -239,7 +341,7 @@ export async function resolveSync(choice) {
   running = true;
   const active = config;
   try {
-    const remote = await readRemote();
+    const remote = await prepareRemote(active);
     if (config !== active) return;
     if (choice === "cloud") {
       if (!remote.exists)
@@ -248,7 +350,12 @@ export async function resolveSync(choice) {
       config.lastSync = new Date().toISOString();
       storeConfig();
       setState("synced", "Cloud-Daten übernommen");
-    } else if (choice === "local") await upload(remote);
+    } else if (choice === "local" && !(await upload(remote))) {
+      setState(
+        "conflict",
+        "Die Cloud-Datei wurde erneut geändert. Bitte nochmals prüfen.",
+      );
+    }
   } catch (error) {
     if (config === active)
       setState("conflict", `Konflikt weiterhin offen: ${error.message}`);

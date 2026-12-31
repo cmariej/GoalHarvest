@@ -1,8 +1,16 @@
 ﻿import { test } from "node:test";
 import assert from "node:assert/strict";
 globalThis.localStorage = { getItem: () => null };
-const { resultStatus, remainingDays, valid, normalizeData } =
-  await import("../src/model.js");
+const {
+  resultStatus,
+  remainingDays,
+  valid,
+  normalizeData,
+  sortGoalsByRecentValue,
+  sortGoalsAlphabetically,
+  sortGoalTasks,
+  sortAllTasks,
+} = await import("../src/model.js");
 const base = {
   start: 0,
   target: 100,
@@ -14,6 +22,33 @@ const now = new Date(2026, 0, 6);
 const withValue = (value) => ({
   ...base,
   history: [{ id: "h", date: "2026-01-06", value }],
+});
+
+test("Aufgaben im Ziel alphabetisch, globale Reihenfolge individuell und zielübergreifend", () => {
+  const goals = [
+    {
+      id: "a",
+      tasks: [
+        { id: "same", text: "Zitrone", done: false },
+        { id: "two", text: "Äpfel", done: true },
+      ],
+    },
+    { id: "b", tasks: [{ id: "same", text: "Birne", done: true }] },
+  ];
+  const order = [
+    { goalId: "b", taskId: "same" },
+    { goalId: "a", taskId: "two" },
+    { goalId: "deleted", taskId: "old" },
+  ];
+  assert.deepEqual(
+    sortGoalTasks(goals[0].tasks).map((task) => task.text),
+    ["Äpfel", "Zitrone"],
+  );
+  assert.deepEqual(
+    sortAllTasks(goals, order).map((item) => item.task.text),
+    ["Birne", "Äpfel", "Zitrone"],
+  );
+  assert.equal(goals[0].tasks[0].text, "Zitrone");
 });
 test("Status und zehn Prozentpunkte Puffer bei steigendem Ziel", () => {
   assert.equal(resultStatus(base, now), "Nicht begonnen");
@@ -105,4 +140,46 @@ test("Gespeicherte Liter-Werte bleiben bei Umstellung auf l erhalten", () => {
   assert.equal(migrated.target, 2);
   assert.equal(migrated.history[0].value, 1.5);
   assert.equal(result.unit, "Liter");
+});
+
+test("Übersicht nach letzter Wertänderung, Zielliste alphabetisch ohne Daten umzusortieren", () => {
+  const goals = [
+    {
+      title: "Ziel B",
+      lastValueUpdatedAt: "2026-03-01T10:00:00.000Z",
+      results: [],
+    },
+    {
+      title: "Äpfel",
+      results: [{ history: [{ id: "h", date: "2026-02-01", value: 1 }] }],
+    },
+    {
+      title: "Bewegung",
+      lastValueUpdatedAt: "2026-04-01T10:00:00.000Z",
+      results: [],
+    },
+    { title: "Ohne Werte", results: [] },
+  ];
+  assert.deepEqual(
+    sortGoalsByRecentValue(goals).map((g) => g.title),
+    ["Bewegung", "Ziel B", "Äpfel", "Ohne Werte"],
+  );
+  assert.deepEqual(
+    sortGoalsAlphabetically(goals).map((g) => g.title),
+    ["Äpfel", "Bewegung", "Ohne Werte", "Ziel B"],
+  );
+  assert.equal(goals[0].title, "Ziel B");
+});
+
+test("Änderungszeitpunkt steigt auch bei zurückgestellter Geräteuhr", async () => {
+  const model = await import("../src/model.js");
+  model.setData({
+    version: 1,
+    goals: [],
+    updatedAt: "2026-03-01T10:00:00.000Z",
+  });
+  model.touchData(Date.parse("2026-02-01T10:00:00.000Z"));
+  assert.equal(model.data.updatedAt, "2026-03-01T10:00:00.001Z");
+  model.touchData(Date.parse("2026-03-02T10:00:00.000Z"));
+  assert.equal(model.data.updatedAt, "2026-03-02T10:00:00.000Z");
 });

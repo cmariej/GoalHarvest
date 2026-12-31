@@ -8,15 +8,18 @@ import {
   valid,
   id,
   persist,
+  currentEntry,
+  touchData,
 } from "./model.js";
 import { today } from "./helpers.js";
 import { render, updateSyncUI } from "./view.js";
+import { initTaskSorting, isSortingTasks } from "./task-sort.js";
 import {
   setupSyncCallbacks,
   connectSync,
   disconnectSync,
   markDirty,
-  sync,
+  retrySync,
   resolveSync,
   startSync,
 } from "./sync.js";
@@ -29,6 +32,7 @@ import {
 } from "./forms.js";
 const modalRoot = document.querySelector("#modal-root");
 function save() {
+  touchData();
   persist();
   markDirty();
   render();
@@ -95,16 +99,34 @@ document.addEventListener("click", (e) => {
     );
   else if (action === "delete-value") {
     const r = getResult(a);
+    const affectsCurrent = currentEntry(r)?.id === b;
     r.history = r.history.filter((h) => h.id !== b);
+    if (affectsCurrent) g.lastValueUpdatedAt = new Date().toISOString();
     save();
     historyModal(r);
+  } else if (action === "delete-completed") {
+    const deleted = new Set();
+    for (const goal of data.goals) {
+      for (const task of goal.tasks) {
+        if (task.done) deleted.add(JSON.stringify([goal.id, task.id]));
+      }
+      goal.tasks = goal.tasks.filter((task) => !task.done);
+    }
+    if (!deleted.size) return;
+    if (Array.isArray(data.taskOrder)) {
+      data.taskOrder = data.taskOrder.filter(
+        (entry) => !deleted.has(JSON.stringify([entry?.goalId, entry?.taskId])),
+      );
+    }
+    save();
+    toast("Erledigte Aufgaben gelöscht.");
   } else if (action === "delete-task") {
     const goal = data.goals.find((item) => item.id === a);
     if (!goal) return;
     goal.tasks = goal.tasks.filter((t) => t.id !== b);
     save();
   } else if (action === "sync-now") {
-    sync();
+    retrySync();
   } else if (action === "sync-disconnect") {
     if (confirm("Verbindung zu Nextcloud auf diesem Gerät trennen?"))
       disconnectSync();
@@ -205,8 +227,14 @@ document.addEventListener("submit", async (e) => {
       return;
     }
     let h = r.history.find((x) => x.id === f.dataset.entry);
+    const wasCurrent = h && currentEntry(r)?.id === h.id;
     if (h) Object.assign(h, { value, date: d });
-    else r.history.push({ id: id(), value, date: d });
+    else {
+      h = { id: id(), value, date: d };
+      r.history.push(h);
+    }
+    if (wasCurrent || currentEntry(r)?.id === h.id)
+      g.lastValueUpdatedAt = new Date().toISOString();
     closeModal();
     save();
     toast("Wert gespeichert.");
@@ -262,8 +290,10 @@ setupSyncCallbacks(
   },
   () =>
     Boolean(modalRoot.innerHTML) ||
+    isSortingTasks() ||
     ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName),
 );
+initTaskSorting(save, toast);
 render();
 startSync();
 if ("serviceWorker" in navigator && location.protocol.startsWith("http"))

@@ -92,6 +92,11 @@ test("Aktueller Wert öffnet das Modal für das richtige Ziel", async () => {
   assert.equal(data.goals[0].results[0].history.length, 0);
   assert.equal(data.goals[1].results[0].history[0].value, 4);
   assert.equal(data.goals[1].results[0].history[0].date, today());
+  assert.ok(Number.isFinite(Date.parse(data.goals[1].lastValueUpdatedAt)));
+  assert.ok(
+    app.innerHTML.indexOf("Zweites Ziel") <
+      app.innerHTML.indexOf("Erstes Ziel"),
+  );
   assert.match(app.innerHTML, /4 km/);
 });
 test("Ungültige Nachkommastellen werden im Modal nicht gespeichert", async () => {

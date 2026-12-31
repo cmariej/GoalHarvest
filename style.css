@@ -2563,3 +2563,77 @@ small {
     grid-template-columns: 1fr;
   }
 }
+.task-overview-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  position: relative;
+}
+.task-overview-content {
+  min-width: 0;
+  flex: 1;
+  padding-top: 5px;
+}
+.task-drag-handle {
+  display: grid;
+  width: 44px;
+  height: 44px;
+  flex: 0 0 44px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: #f3f7f1;
+  color: #647d68;
+  cursor: grab;
+  touch-action: none;
+}
+.task-drag-handle:active {
+  cursor: grabbing;
+}
+.task-drag-handle:focus-visible {
+  outline: 3px solid #9dbf9a;
+  outline-offset: 3px;
+}
+.task-drag-handle svg {
+  width: 20px;
+  height: 20px;
+}
+.task-overview-card.is-dragging {
+  opacity: 0.5;
+}
+.task-overview-card.drop-before::before,
+.task-overview-card.drop-after::after {
+  content: "";
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  height: 4px;
+  background: #945638;
+  border-radius: 4px;
+}
+.task-overview-card.drop-before::before {
+  top: -8px;
+}
+.task-overview-card.drop-after::after {
+  bottom: -8px;
+}
+.clear-completed {
+  min-height: 48px;
+  width: 100%;
+  padding: 10px 14px;
+  border: 1px solid #e8cdbb;
+  border-radius: 12px;
+  background: #fffaf7;
+  color: #854d35;
+  font-size: 16px;
+  font-weight: 650;
+  text-align: center;
+}
+.clear-completed:hover {
+  background: #f9eee6;
+}
+.clear-completed:focus-visible {
+  outline: 3px solid #9dbf9a;
+  outline-offset: 3px;
+}

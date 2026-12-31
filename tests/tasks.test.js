@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 const handlers = {};
 const app = { innerHTML: "" };
 const modal = { innerHTML: "", querySelector: () => null };
+const toast = { classList: { add() {}, remove() {} } };
 const goal = (id, title, resultTitle, taskText) => ({
   id,
   title,
@@ -36,7 +37,13 @@ globalThis.localStorage = {
 };
 globalThis.document = {
   querySelector: (selector) =>
-    selector === "#app" ? app : selector === "#modal-root" ? modal : null,
+    selector === "#app"
+      ? app
+      : selector === "#modal-root"
+        ? modal
+        : selector === "#toast"
+          ? toast
+          : null,
   addEventListener: (type, fn) => {
     handlers[type] = fn;
   },
@@ -110,4 +117,32 @@ test("Aufgabenliste zeigt Zuordnungen und speichert Häkchen beim richtigen Ziel
     },
   });
   assert.equal(JSON.parse(stored).goals[1].tasks[1].text, "Neue Aufgabe");
+});
+test("Erledigte Aufgaben stehen unten und können zielübergreifend gelöscht werden", async () => {
+  handlers.click({
+    target: { closest: () => ({ dataset: { action: "nav", view: "tasks" } }) },
+  });
+  const openIndex = app.innerHTML.indexOf("Schuhe kaufen");
+  const buttonIndex = app.innerHTML.indexOf("Alle erledigten Aufgaben löschen");
+  const doneIndex = app.innerHTML.indexOf("Buch bestellen");
+  assert.ok(openIndex < buttonIndex && buttonIndex < doneIndex);
+  const model = await import("../src/model.js");
+  model.data.taskOrder = [
+    { goalId: "g1", taskId: "same-task-id" },
+    { goalId: "g2", taskId: "same-task-id" },
+  ];
+  globalThis.confirm = () => {
+    throw new Error("Bestätigung unerwartet");
+  };
+  handlers.click({
+    target: { closest: () => ({ dataset: { action: "delete-completed" } }) },
+  });
+  const saved = JSON.parse(stored);
+  assert.equal(saved.goals[0].tasks[0].text, "Schuhe kaufen");
+  assert.deepEqual(
+    saved.goals[1].tasks.map((task) => task.text),
+    ["Neue Aufgabe"],
+  );
+  assert.deepEqual(saved.taskOrder, [{ goalId: "g1", taskId: "same-task-id" }]);
+  assert.doesNotMatch(app.innerHTML, /Alle erledigten Aufgaben löschen/);
 });

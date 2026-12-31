@@ -1,4 +1,4 @@
-﻿const CACHE = "goalharvest-v40";
+﻿const CACHE = "goalharvest-v44";
 const ASSETS = [
   "./",
   "./index.html",
@@ -9,6 +9,7 @@ const ASSETS = [
   "./src/view.js",
   "./src/forms.js",
   "./src/sync.js",
+  "./src/task-sort.js",
   "./icon.svg",
   "./icon-192.png",
   "./icon-512.png",

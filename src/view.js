@@ -9,6 +9,10 @@ import {
   progress,
   goalProgress,
   latest,
+  sortGoalsByRecentValue,
+  sortGoalsAlphabetically,
+  sortGoalTasks,
+  sortAllTasks,
 } from "./model.js";
 import { esc, fmt, date, icon, button } from "./helpers.js";
 import { syncState, syncConfigured, syncSettings } from "./sync.js";
@@ -53,7 +57,7 @@ export function syncPanel() {
   if (!syncConfigured())
     return `<article class="panel sync-panel"><div class="panel-icon">☁</div><h2>Automatisch synchronisieren</h2><p>Verbinde GoalHarvest einmalig auf jedem Gerät mit deiner Nextcloud. Änderungen werden automatisch abgeglichen.</p><form id="sync-form"><label class="field"><span>Nextcloud-Adresse</span><input name="url" type="url" placeholder="https://cloud.example.com" required></label><label class="field"><span>Benutzername</span><input name="username" autocomplete="username" required></label><label class="field"><span>Nextcloud-App-Passwort</span><input name="password" type="password" autocomplete="current-password" required></label><p class="sync-help">Erstelle dafür in Nextcloud unter Einstellungen → Sicherheit ein App-Passwort. Es wird auf diesem Gerät im Browser gespeichert.</p><button class="button primary" type="submit">Nextcloud verbinden</button></form></article>`;
   const settings = syncSettings();
-  return `<article class="panel sync-panel"><div class="panel-icon">☁</div><h2>Nextcloud verbunden</h2><p>${esc(settings.url)} · ${esc(settings.username)}</p><p class="sync-message"><span class="sync-light ${esc(state.kind)}"></span>${esc(state.message)}</p>${state.kind === "conflict" ? `<p>Wähle, welchen Stand du behalten möchtest. Der andere Stand wird ersetzt.</p><div class="sync-actions">${button("Cloud-Stand übernehmen", "sync-use-cloud", "button secondary")}${button("Diesen Stand hochladen", "sync-use-local", "button secondary")}</div>` : `<div class="sync-actions">${button("Jetzt synchronisieren", "sync-now", "button secondary")}${button("Verbindung trennen", "sync-disconnect", "button secondary")}</div>`}</article>`;
+  return `<article class="panel sync-panel"><div class="panel-icon">☁</div><h2>Nextcloud verbunden</h2><p>${esc(settings.url)} · ${esc(settings.username)}</p><p class="sync-message"><span class="sync-light ${esc(state.kind)}"></span>${esc(state.message)}</p>${state.kind === "conflict" ? `<p>Wähle, welchen Stand du behalten möchtest. Der andere Stand wird ersetzt.</p><div class="sync-actions">${button("Erneut prüfen", "sync-now", "button secondary")}${button("Cloud-Stand übernehmen", "sync-use-cloud", "button secondary")}${button("Diesen Stand hochladen", "sync-use-local", "button secondary")}</div>` : `<div class="sync-actions">${button("Jetzt synchronisieren", "sync-now", "button secondary")}${button("Verbindung trennen", "sync-disconnect", "button secondary")}</div>`}</article>`;
 }
 export function updateSyncUI() {
   const indicator = document.querySelector("#sync-indicator");
@@ -85,20 +89,31 @@ function empty(title, desc, action) {
   return `<div class="empty"><div class="empty-icon">${icon("leaf")}</div><h3>${title}</h3>${desc ? `<p>${desc}</p>` : ""}${action || ""}</div>`;
 }
 function tasksOverview() {
-  const tasks = data.goals.flatMap((goal) =>
-    goal.tasks.map((task) => ({ goal, task })),
-  );
+  const tasks = sortAllTasks(data.goals, data.taskOrder);
   if (!tasks.length)
     return empty(
       "Noch keine Aufgaben",
       "Füge Aufgaben zu deinen Zielen hinzu.",
       button("Zu den Zielen", "nav-goals", "button primary"),
     );
-  tasks.sort((a, b) => Number(a.task.done) - Number(b.task.done));
-  return `<div class="task-overview-list">${tasks.map(({ goal, task }) => `<article class="task-overview-card"><label class="task-overview-check"><input type="checkbox" data-goal="${esc(goal.id)}" data-task="${esc(task.id)}" ${task.done ? "checked" : ""}><span class="${task.done ? "checked" : ""}">${esc(task.text)}</span></label><div class="task-context"><button class="task-context-goal" data-action="open-goal" data-id="${esc(goal.id)}">${esc(goal.title)}</button></div></article>`).join("")}</div>`;
+  const open = tasks.filter(({ task }) => !task.done);
+  const completed = tasks.filter(({ task }) => task.done);
+  return `<div class="task-overview-list">${open.map(taskOverviewCard).join("")}${completed.length ? `<button class="clear-completed" type="button" data-action="delete-completed">Alle erledigten Aufgaben löschen</button>${completed.map(taskOverviewCard).join("")}` : ""}</div>`;
+}
+function taskOverviewCard({ goal, task }) {
+  return `<article class="task-overview-card" data-sort-card data-goal-id="${esc(goal.id)}" data-task-id="${esc(task.id)}" data-completed="${task.done}"><button type="button" class="task-drag-handle" data-sort-handle aria-label="${esc(task.text)} verschieben. Mit den Pfeiltasten nach oben oder unten sortieren." title="Ziehen zum Sortieren">${icon("grip")}</button><div class="task-overview-content"><label class="task-overview-check"><input type="checkbox" data-goal="${esc(goal.id)}" data-task="${esc(task.id)}" ${task.done ? "checked" : ""}><span class="${task.done ? "checked" : ""}">${esc(task.text)}</span></label><div class="task-context"><button class="task-context-goal" data-action="open-goal" data-id="${esc(goal.id)}">${esc(goal.title)}</button></div></div></article>`;
 }
 function goalTasks(goal) {
-  return `<section class="goal-tasks panel" aria-label="Aufgaben"><div class="task-title"><h2>Aufgaben</h2><span>${goal.tasks.filter((task) => task.done).length} / ${goal.tasks.length} erledigt</span></div>${goal.tasks.map((task) => `<div class="task"><label><input type="checkbox" data-goal="${esc(goal.id)}" data-task="${esc(task.id)}" ${task.done ? "checked" : ""}><span class="${task.done ? "checked" : ""}">${esc(task.text)}</span></label><button class="delete-task" data-action="delete-task:${esc(goal.id)}:${esc(task.id)}" aria-label="Aufgabe ${esc(task.text)} löschen">×</button></div>`).join("")}<form class="task-form" data-goal="${esc(goal.id)}"><input name="task" aria-label="Neue Aufgabe" placeholder="Neue Aufgabe" maxlength="160" required><button aria-label="Aufgabe hinzufügen" type="submit">${icon("plus")}</button></form></section>`;
+  return `<section class="goal-tasks panel" aria-label="Aufgaben"><div class="task-title"><h2>Aufgaben</h2><span>${goal.tasks.filter((task) => task.done).length} / ${goal.tasks.length} erledigt</span></div>${sortGoalTasks(
+    goal.tasks,
+  )
+    .map(
+      (task) =>
+        `<div class="task"><label><input type="checkbox" data-goal="${esc(goal.id)}" data-task="${esc(task.id)}" ${task.done ? "checked" : ""}><span class="${task.done ? "checked" : ""}">${esc(task.text)}</span></label><button class="delete-task" data-action="delete-task:${esc(goal.id)}:${esc(task.id)}" aria-label="Aufgabe ${esc(task.text)} löschen">×</button></div>`,
+    )
+    .join(
+      "",
+    )}<form class="task-form" data-goal="${esc(goal.id)}"><input name="task" aria-label="Neue Aufgabe" placeholder="Neue Aufgabe" maxlength="160" required><button aria-label="Aufgabe hinzufügen" type="submit">${icon("plus")}</button></form></section>`;
 }
 function goalSummary(goal) {
   if (!goal.results.length) return "";
@@ -111,7 +126,7 @@ export function render() {
     content =
       `<p class="overview-claim">Plant your goals. <span>Harvest your growth.</span></p>` +
       (data.goals.length
-        ? `<div class="overview-list">${data.goals.map(overviewGoal).join("")}</div>`
+        ? `<div class="overview-list">${sortGoalsByRecentValue(data.goals).map(overviewGoal).join("")}</div>`
         : empty(
             "Noch keine Ziele",
             "Starte mit deinem ersten Ziel.",
@@ -126,7 +141,7 @@ export function render() {
         button("Neues Ziel", "new-goal", "button primary", "plus"),
       ) +
       (data.goals.length
-        ? `<div class="goal-grid">${data.goals.map(goalCard).join("")}</div>`
+        ? `<div class="goal-grid">${sortGoalsAlphabetically(data.goals).map(goalCard).join("")}</div>`
         : empty(
             "Noch keine Ziele",
             "Starte mit deinem ersten Ziel.",
