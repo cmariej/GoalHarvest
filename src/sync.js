@@ -288,7 +288,7 @@ async function upload(remote) {
   // Die Datei selbst wird weiterhin nur mit If-None-Match neu angelegt.
   if (!remote.exists) {
     await ensureFolders(active);
-    if (config !== active) return false;
+    if (config !== active) return { ok: false, reason: "connection" };
   }
   const snapshot = JSON.stringify(data);
   const response = await request(
@@ -301,12 +301,12 @@ async function upload(remote) {
     },
     snapshot,
   );
-  if (config !== active) return;
+  if (config !== active) return { ok: false, reason: "connection" };
   if (response.status === 412 || response.status === 409) {
     // Ein HTTP-Konflikt bedeutet nicht zwangsläufig, dass sich die Datei
     // geändert hat (z. B. kann Nextcloud den Schreibvorgang ablehnen).
     const current = await readRemote();
-    if (config !== active) return false;
+    if (config !== active) return { ok: false, reason: "connection" };
     if (
       current.exists === remote.exists &&
       (!current.exists || current.etag === remote.etag)
@@ -314,7 +314,7 @@ async function upload(remote) {
       throw new Error(
         `Nextcloud hat das Speichern abgelehnt (HTTP ${response.status}), obwohl sich die Dateiversion nicht geändert hat. Bitte Berechtigungen, Dateisperren und den Zielordner prüfen.`,
       );
-    return false;
+    return { ok: false, reason: "precondition", status: response.status };
   }
   if (response.status === 404)
     throw new Error(
@@ -327,8 +327,11 @@ async function upload(remote) {
   let etag = response.headers.get("ETag");
   if (!etag || etag.startsWith("W/")) {
     const saved = await readRemote();
-    if (config !== active) return true;
-    if (!saved.exists || !same(JSON.parse(snapshot), saved.data)) return false;
+    if (config !== active) return { ok: false, reason: "connection" };
+    if (!saved.exists)
+      return { ok: false, reason: "missing-after-save", status: response.status };
+    if (!same(JSON.parse(snapshot), saved.data))
+      return { ok: false, reason: "different-after-save", status: response.status };
     etag = saved.etag;
   }
   config.etag = etag;
@@ -342,7 +345,16 @@ async function upload(remote) {
       : "Mit Nextcloud synchronisiert",
   );
   if (config.dirty) scheduleSync();
-  return true;
+  return { ok: true };
+}
+function uploadFailureMessage(result) {
+  if (result?.reason === "missing-after-save")
+    return `Nextcloud meldet einen erfolgreichen Upload (HTTP ${result.status}), aber die Datei ist anschließend nicht auffindbar. Bitte Zielpfad und Nextcloud-Server prüfen.`;
+  if (result?.reason === "different-after-save")
+    return `Nextcloud meldet einen erfolgreichen Upload (HTTP ${result.status}), liefert beim erneuten Lesen aber andere Daten. Bitte Cache und Nextcloud-Server prüfen.`;
+  if (result?.reason === "precondition")
+    return `Nextcloud hat den Upload wiederholt abgelehnt (HTTP ${result.status}), während sich die Dateiversion geändert hat. Bitte erneut versuchen und andere aktive Geräte prüfen.`;
+  return "Die Synchronisation konnte nicht abgeschlossen werden. Bitte erneut versuchen.";
 }
 export function markDirty() {
   if (!config) return;
@@ -393,6 +405,7 @@ export async function sync() {
   const active = config;
   setState("syncing", "Synchronisiere …");
   try {
+    let lastFailure;
     for (let attempt = 0; attempt < 3; attempt++) {
       const remote = await prepareRemote(active);
       if (config !== active) return;
@@ -405,7 +418,8 @@ export async function sync() {
           );
           return;
         }
-        if (await upload(remote)) return;
+        lastFailure = await upload(remote);
+        if (config !== active || lastFailure.ok) return;
         continue;
       }
       if (same(data, remote.data)) {
@@ -455,7 +469,8 @@ export async function sync() {
         return;
       }
       if (direction === "upload") {
-        if (await upload(remote)) return;
+        lastFailure = await upload(remote);
+        if (config !== active || lastFailure.ok) return;
         continue;
       }
       if (isEditing()) {
@@ -471,7 +486,7 @@ export async function sync() {
     }
     setState(
       "error",
-      "Die Cloud-Datei hat sich während des Abgleichs mehrfach verändert. Die Synchronisation wird erneut versucht.",
+      uploadFailureMessage(lastFailure),
     );
     scheduleSync(3000);
   } catch (error) {
@@ -543,12 +558,16 @@ export async function resolveSync(choice) {
     config.dirty = true;
     storeConfig();
     onChange(true);
-    if (!(await upload(remote))) {
+    const result = await upload(remote);
+    if (config !== active) return;
+    if (!result.ok) {
       const current = await readRemote();
       if (config !== active) return;
       setState(
         "conflict",
-        "Die Cloud-Datei wurde erneut geändert. Bitte nochmals prüfen.",
+        result.reason === "precondition"
+          ? "Die Cloud-Datei wurde erneut geändert. Bitte nochmals prüfen."
+          : uploadFailureMessage(result),
         conflictDetails(current),
       );
     }

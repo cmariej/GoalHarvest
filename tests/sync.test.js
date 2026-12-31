@@ -596,6 +596,46 @@ for (const status of [409, 412]) {
   });
 }
 
+for (const missing of [false, true]) {
+  test(`Erfolgreicher Upload mit ${missing ? "fehlender" : "abweichender"} Datei wird korrekt gemeldet`, async () => {
+    const initial = {
+      version: 1,
+      updatedAt: "2026-03-01T10:00:00.000Z",
+      goals: [{ id: "g", title: "Start", tasks: [], results: [] }],
+    };
+    model.setData(initial);
+    remote = structuredClone(initial);
+    revision++;
+    await client.connectSync("https://cloud.example.test", "clara", "testpasswort");
+    model.data.goals[0].tasks.push({ id: "t", text: "Aufgabe", done: false });
+    model.data.updatedAt = "2026-03-02T10:00:00.000Z";
+    client.markDirty();
+    const originalFetch = globalThis.fetch;
+    let afterPut = false;
+    globalThis.fetch = async (url, options) => {
+      if (options.method === "PUT") {
+        afterPut = true;
+        return new Response(null, { status: 201 });
+      }
+      if (afterPut && options.method === "GET") {
+        afterPut = false;
+        if (missing) return new Response(null, { status: 404 });
+      }
+      return originalFetch(url, options);
+    };
+    try {
+      await client.sync();
+      assert.equal(client.syncState().kind, "error");
+      assert.match(client.syncState().message, /HTTP 201/);
+      assert.match(client.syncState().message, missing ? /nicht auffindbar/ : /andere Daten/);
+      assert.equal(model.data.goals[0].tasks[0].text, "Aufgabe");
+    } finally {
+      globalThis.fetch = originalFetch;
+      client.disconnectSync();
+    }
+  });
+}
+
 test("Unterbrochene Antwort nach erfolgreichem Speichern verursacht keinen Scheinkonflikt", async () => {
   const initial = {
     version: 1,
