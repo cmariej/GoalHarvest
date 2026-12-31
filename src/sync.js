@@ -78,6 +78,7 @@ function basicAuth(username, password) {
 }
 const DATA_FILE = "GoalHarvest/data/GoalHarvest.json";
 const LEGACY_FILE = "GoalHarvest.json";
+class LockedFileError extends Error {}
 function endpoint(c, path = DATA_FILE) {
   const url = new URL(c.url);
   if (
@@ -133,6 +134,37 @@ async function readRemote(path = DATA_FILE) {
       "Die Nextcloud-Datei enthält keine gültigen GoalHarvest-Daten.",
     );
   return { exists: true, etag, data: normalizeData(remote) };
+}
+async function lockDescription(active) {
+  try {
+    const response = await request(
+      "PROPFIND",
+      { "Content-Type": "application/xml", Depth: "0" },
+      '<?xml version="1.0"?><d:propfind xmlns:d="DAV:" xmlns:nc="http://nextcloud.org/ns"><d:prop><nc:lock/><nc:lock-owner-type/><nc:lock-owner-editor/></d:prop></d:propfind>',
+    );
+    if (!response.ok || config !== active || typeof DOMParser === "undefined")
+      return "";
+    const document = new DOMParser().parseFromString(
+      await response.text(),
+      "application/xml",
+    );
+    const property = (name) =>
+      document
+        .getElementsByTagNameNS("http://nextcloud.org/ns", name)[0]
+        ?.textContent?.trim();
+    if (property("lock") !== "1") return "";
+    if (property("lock-owner-editor") === "text")
+      return " Nextcloud meldet eine Sperre durch Text.";
+    if (property("lock-owner-type") === "2")
+      return " Nextcloud meldet eine WebDAV-Sperre.";
+    if (property("lock-owner-type") === "0")
+      return " Nextcloud meldet eine Benutzersperre.";
+    if (property("lock-owner-type") === "1")
+      return " Nextcloud meldet eine Sperre durch einen Online-Editor.";
+  } catch {
+    // Eine fehlgeschlagene Diagnose darf die vorgemerkte Änderung nicht blockieren.
+  }
+  return "";
 }
 async function conditionalRequest(method, headers, body, path = DATA_FILE) {
   const active = config;
@@ -331,14 +363,17 @@ async function upload(remote) {
       (!current.exists || current.etag === remote.etag)
     )
       throw new Error(
-        `Nextcloud hat das Speichern abgelehnt (HTTP ${response.status}), obwohl sich die Dateiversion nicht geändert hat. Prüfe, ob GoalHarvest.json in Nextcloud Text geöffnet und gesperrt ist; schließe gegebenenfalls den Editor und versuche es erneut.`,
+        `Nextcloud hat das Speichern abgelehnt (HTTP ${response.status}), obwohl sich die Dateiversion nicht geändert hat. Bitte Server und Dateisperren prüfen.`,
       );
     return { ok: false, reason: "precondition", status: response.status };
   }
-  if (response.status === 423)
-    throw new Error(
-      "Die GoalHarvest.json ist in Nextcloud gesperrt (HTTP 423). Schließe die Datei in Nextcloud Text auf allen Geräten und versuche es erneut.",
+  if (response.status === 423) {
+    const detail = await lockDescription(active);
+    if (config !== active) return { ok: false, reason: "connection" };
+    throw new LockedFileError(
+      `Nextcloud meldet eine Dateisperre (HTTP 423).${detail} Änderungen bleiben auf diesem Gerät gespeichert; GoalHarvest versucht es automatisch erneut.`,
     );
+  }
   if (response.status === 404)
     throw new Error(
       "Nextcloud findet den Zielpfad nicht (HTTP 404). Bitte Benutzername sowie Zugriff auf GoalHarvest/data prüfen und erneut versuchen.",
@@ -513,7 +548,10 @@ export async function sync() {
     );
     scheduleSync(3000);
   } catch (error) {
-    if (config === active)
+    if (config === active && error instanceof LockedFileError) {
+      setState("waiting", error.message);
+      scheduleSync(15000);
+    } else if (config === active)
       setState(
         "error",
         error instanceof TypeError
