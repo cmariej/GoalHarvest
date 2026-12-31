@@ -596,6 +596,34 @@ for (const status of [409, 412]) {
   });
 }
 
+test("Eine durch Nextcloud gesperrte Datei wird verständlich angezeigt", async () => {
+  const initial = {
+    version: 1,
+    updatedAt: "2026-03-01T10:00:00.000Z",
+    goals: [{ id: "g", title: "Start", tasks: [], results: [] }],
+  };
+  remote = structuredClone(initial);
+  model.setData(initial);
+  revision++;
+  await client.connectSync("https://cloud.example.test", "clara", "testpasswort");
+  model.data.goals[0].tasks.push({ id: "t", text: "Aufgabe", done: false });
+  model.data.updatedAt = "2026-03-02T10:00:00.000Z";
+  client.markDirty();
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, options) =>
+    options.method === "PUT" ? new Response(null, { status: 423 }) : originalFetch(url, options);
+  try {
+    await client.sync();
+    assert.equal(client.syncState().kind, "error");
+    assert.match(client.syncState().message, /gesperrt \(HTTP 423\)/);
+    assert.match(client.syncState().message, /Nextcloud Text/);
+    assert.equal(model.data.goals[0].tasks[0].text, "Aufgabe");
+  } finally {
+    globalThis.fetch = originalFetch;
+    client.disconnectSync();
+  }
+});
+
 for (const missing of [false, true]) {
   test(`Erfolgreicher Upload mit ${missing ? "fehlender" : "abweichender"} Datei wird korrekt gemeldet`, async () => {
     const initial = {

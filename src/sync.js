@@ -312,10 +312,14 @@ async function upload(remote) {
       (!current.exists || current.etag === remote.etag)
     )
       throw new Error(
-        `Nextcloud hat das Speichern abgelehnt (HTTP ${response.status}), obwohl sich die Dateiversion nicht geändert hat. Bitte Berechtigungen, Dateisperren und den Zielordner prüfen.`,
+        `Nextcloud hat das Speichern abgelehnt (HTTP ${response.status}), obwohl sich die Dateiversion nicht geändert hat. Prüfe, ob GoalHarvest.json in Nextcloud Text geöffnet und gesperrt ist; schließe gegebenenfalls den Editor und versuche es erneut.`,
       );
     return { ok: false, reason: "precondition", status: response.status };
   }
+  if (response.status === 423)
+    throw new Error(
+      "Die GoalHarvest.json ist in Nextcloud gesperrt (HTTP 423). Schließe die Datei in Nextcloud Text auf allen Geräten und versuche es erneut.",
+    );
   if (response.status === 404)
     throw new Error(
       "Nextcloud findet den Zielpfad nicht (HTTP 404). Bitte Benutzername sowie Zugriff auf GoalHarvest/data prüfen und erneut versuchen.",
