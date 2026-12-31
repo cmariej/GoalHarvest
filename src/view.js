@@ -52,12 +52,32 @@ export function syncIndicator() {
   };
   return `<button data-action="nav" data-view="data" class="sync-indicator-button" title="${esc(state.message)}" aria-label="${esc(state.message)}"><span class="sync-light ${esc(state.kind)}"></span>${esc(labels[state.kind] || state.message)}</button>`;
 }
+function conflictSide(label, info) {
+  if (!info) return "";
+  const timestamp = Date.parse(info.updatedAt);
+  const updated = Number.isFinite(timestamp)
+    ? new Intl.DateTimeFormat("de-DE", {
+        dateStyle: "medium",
+        timeStyle: "short",
+      }).format(new Date(timestamp))
+    : "Zeitpunkt unbekannt";
+  const preview = info.items.length
+    ? info.items
+        .map(
+          (goal) =>
+            `<div class="conflict-goal"><strong>${esc(goal.title)}</strong>${goal.results.map((result) => `<span>${esc(result.title)}: ${esc(fmt(result.value, result.unit))}</span>`).join("")}${goal.remaining ? `<span>+ ${goal.remaining} weitere</span>` : ""}</div>`,
+        )
+        .join("") +
+      (info.goals > info.items.length ? "<p>Weitere Ziele vorhanden</p>" : "")
+    : "<p>Keine Ziele</p>";
+  return `<div class="conflict-side"><strong>${label}</strong><p>${info.goals} ${info.goals === 1 ? "Ziel" : "Ziele"} · ${info.criteria} ${info.criteria === 1 ? "Erfolgskriterium" : "Erfolgskriterien"}</p>${preview}<p>${esc(updated)}</p></div>`;
+}
 export function syncPanel() {
   const state = syncState();
   if (!syncConfigured())
     return `<article class="panel sync-panel"><div class="panel-icon">☁</div><h2>Automatisch synchronisieren</h2><p>Verbinde GoalHarvest einmalig auf jedem Gerät mit deiner Nextcloud. Änderungen werden automatisch abgeglichen.</p><form id="sync-form"><label class="field"><span>Nextcloud-Adresse</span><input name="url" type="url" placeholder="https://cloud.example.com" required></label><label class="field"><span>Benutzername</span><input name="username" autocomplete="username" required></label><label class="field"><span>Nextcloud-App-Passwort</span><input name="password" type="password" autocomplete="current-password" required></label><p class="sync-help">Erstelle dafür in Nextcloud unter Einstellungen → Sicherheit ein App-Passwort. Es wird auf diesem Gerät im Browser gespeichert.</p><button class="button primary" type="submit">Nextcloud verbinden</button></form></article>`;
   const settings = syncSettings();
-  return `<article class="panel sync-panel"><div class="panel-icon">☁</div><h2>Nextcloud verbunden</h2><p>${esc(settings.url)} · ${esc(settings.username)}</p><p class="sync-message"><span class="sync-light ${esc(state.kind)}"></span>${esc(state.message)}</p>${state.kind === "conflict" ? `<p>Wähle, welchen Stand du behalten möchtest. Der andere Stand wird ersetzt.</p><div class="sync-actions">${button("Erneut prüfen", "sync-now", "button secondary")}${button("Cloud-Stand übernehmen", "sync-use-cloud", "button secondary")}${button("Diesen Stand hochladen", "sync-use-local", "button secondary")}</div>` : `<div class="sync-actions">${button("Jetzt synchronisieren", "sync-now", "button secondary")}${button("Verbindung trennen", "sync-disconnect", "button secondary")}</div>`}</article>`;
+  return `<article class="panel sync-panel"><div class="panel-icon">☁</div><h2>Nextcloud verbunden</h2><p>${esc(settings.url)} · ${esc(settings.username)}</p><p class="sync-message"><span class="sync-light ${esc(state.kind)}"></span>${esc(state.message)}</p>${state.kind === "conflict" ? `<p>Wähle den Stand, den du behalten möchtest. Der andere wird ersetzt.</p><div class="conflict-compare">${conflictSide("Auf diesem Gerät", state.local)}${conflictSide("In Nextcloud", state.cloud)}</div><div class="sync-actions">${button("Erneut prüfen", "sync-now", "button secondary")}${state.cloud ? button("Cloud-Stand übernehmen", "sync-use-cloud", "button secondary") : ""}${state.local ? button("Diesen Stand hochladen", "sync-use-local", "button secondary") : ""}</div>` : `<div class="sync-actions">${button("Jetzt synchronisieren", "sync-now", "button secondary")}${button("Verbindung trennen", "sync-disconnect", "button secondary")}</div>`}</article>`;
 }
 export function updateSyncUI() {
   const indicator = document.querySelector("#sync-indicator");

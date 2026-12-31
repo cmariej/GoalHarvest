@@ -1,4 +1,12 @@
-﻿import { data, setData, persist, valid, normalizeData } from "./model.js";
+﻿import {
+  data,
+  setData,
+  persist,
+  valid,
+  normalizeData,
+  touchData,
+  latest,
+} from "./model.js";
 
 const CONFIG_KEY = "goalharvest-nextcloud-v1";
 let config = readConfig();
@@ -21,9 +29,33 @@ function readConfig() {
 function storeConfig() {
   localStorage.setItem(CONFIG_KEY, JSON.stringify(config));
 }
-function setState(kind, message) {
-  state = { kind, message };
+function setState(kind, message, details = {}) {
+  state = { kind, message, ...details };
   onChange(false);
+}
+function conflictDetails(remote) {
+  const describe = (value) => ({
+    goals: value.goals.length,
+    criteria: value.goals.reduce(
+      (count, goal) => count + goal.results.length,
+      0,
+    ),
+    titles: value.goals.slice(0, 3).map((goal) => goal.title),
+    items: value.goals.slice(0, 3).map((goal) => ({
+      title: goal.title,
+      results: goal.results.slice(0, 2).map((result) => ({
+        title: result.title,
+        value: latest(result),
+        unit: result.unit,
+      })),
+      remaining: Math.max(0, goal.results.length - 2),
+    })),
+    updatedAt: value.updatedAt || null,
+  });
+  return {
+    local: describe(data),
+    cloud: remote?.exists ? describe(remote.data) : null,
+  };
 }
 export function syncState() {
   return state;
@@ -120,10 +152,57 @@ async function ensureFolders(active) {
       );
   }
 }
+async function verifyCopiedLegacy(active, target) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const source = await readRemote(LEGACY_FILE);
+    if (config !== active) throw new Error("Verbindung wurde geändert.");
+    if (!source.exists || same(source.data, target.data)) {
+      delete config.migrationPending;
+      storeConfig();
+      return target;
+    }
+    const sourceTime = Date.parse(source.data.updatedAt);
+    const targetTime = Date.parse(target.data.updatedAt);
+    if (
+      !Number.isFinite(sourceTime) ||
+      !Number.isFinite(targetTime) ||
+      sourceTime === targetTime
+    )
+      throw new Error(
+        "Die alte und die neue Datei unterscheiden sich ohne vergleichbare Änderungszeit. Beide Dateien bleiben erhalten; bitte die Datenstände prüfen.",
+      );
+    if (targetTime > sourceTime) {
+      delete config.migrationPending;
+      storeConfig();
+      return target;
+    }
+    const response = await request(
+      "PUT",
+      { "Content-Type": "application/json", "If-Match": target.etag },
+      JSON.stringify(source.data),
+    );
+    if (config !== active) throw new Error("Verbindung wurde geändert.");
+    if (!response.ok && ![409, 412].includes(response.status))
+      throw new Error(
+        `Die Übernahme konnte nicht abgeschlossen werden (HTTP ${response.status}).`,
+      );
+    target = await readRemote();
+    if (!target.exists)
+      throw new Error(
+        "Die neue Datei ist nicht mehr verfügbar. Die alte Datei bleibt erhalten.",
+      );
+  }
+  throw new Error(
+    "Die Dateien wurden während der Übernahme mehrfach geändert. Beide Dateien bleiben erhalten; bitte erneut versuchen.",
+  );
+}
 async function prepareRemote(active) {
   const remote = await readRemote();
   if (config !== active) throw new Error("Verbindung wurde geändert.");
-  if (remote.exists) return remote;
+  if (remote.exists)
+    return config.migrationPending
+      ? verifyCopiedLegacy(active, remote)
+      : remote;
   const legacy = await readRemote(LEGACY_FILE);
   if (config !== active) throw new Error("Verbindung wurde geändert.");
   await ensureFolders(active);
@@ -135,16 +214,49 @@ async function prepareRemote(active) {
     undefined,
     LEGACY_FILE,
   );
-  if (!moved.ok && ![404, 409, 412].includes(moved.status))
+  if (!moved.ok && ![403, 404, 405, 409, 412, 501].includes(moved.status))
     throw new Error(
       `Die vorhandene Datei konnte nicht verschoben werden (HTTP ${moved.status}).`,
     );
-  const migrated = await readRemote();
+  let migrated = await readRemote();
+  if (config !== active) throw new Error("Verbindung wurde geändert.");
+  if (migrated.exists) {
+    if (moved.ok && config.migrationPending) {
+      delete config.migrationPending;
+      storeConfig();
+    }
+    return config.migrationPending
+      ? verifyCopiedLegacy(active, migrated)
+      : migrated;
+  }
+  if (moved.ok)
+    throw new Error(
+      "Das Verschieben wurde bestätigt, aber die neue Datei ist nicht lesbar.",
+    );
+  const source = await readRemote(LEGACY_FILE);
+  if (config !== active) throw new Error("Verbindung wurde geändert.");
+  if (!source.exists)
+    throw new Error(
+      `Die bisherige Datei ist nicht mehr verfügbar (Verschieben: HTTP ${moved.status}).`,
+    );
+  config.migrationPending = true;
+  storeConfig();
+  const copied = await request(
+    "PUT",
+    { "Content-Type": "application/json", "If-None-Match": "*" },
+    JSON.stringify(source.data),
+  );
+  if (config !== active) throw new Error("Verbindung wurde geändert.");
+  if (!copied.ok && ![409, 412].includes(copied.status))
+    throw new Error(
+      `Verschieben fehlgeschlagen (HTTP ${moved.status}); Kopieren fehlgeschlagen (HTTP ${copied.status}). Die alte Datei bleibt erhalten.`,
+    );
+  migrated = await readRemote();
   if (!migrated.exists)
     throw new Error(
-      "Die vorhandene Datei wurde zwischenzeitlich geändert. Bitte erneut synchronisieren.",
+      `Die neue Datei konnte nicht angelegt werden (HTTP ${copied.status}). Die alte Datei bleibt erhalten.`,
     );
-  return migrated;
+  return verifyCopiedLegacy(active, migrated);
 }
 function adopt(remote) {
   setData(remote.data);
@@ -252,6 +364,7 @@ export async function sync() {
           setState(
             "conflict",
             "Die Cloud-Datei wurde entfernt. Bitte Konflikt lösen.",
+            conflictDetails(remote),
           );
           return;
         }
@@ -300,6 +413,7 @@ export async function sync() {
         setState(
           "conflict",
           "Die Datenstände unterscheiden sich, aber ein eindeutiger Änderungszeitpunkt fehlt. Bitte einmalig auswählen.",
+          conflictDetails(remote),
         );
         return;
       }
@@ -343,17 +457,29 @@ export async function resolveSync(choice) {
   try {
     const remote = await prepareRemote(active);
     if (config !== active) return;
+    if (choice !== "local" && choice !== "cloud") return;
     if (choice === "cloud") {
       if (!remote.exists)
         throw new Error("Die Cloud-Datei existiert nicht mehr.");
-      adopt(remote);
-      config.lastSync = new Date().toISOString();
-      storeConfig();
-      setState("synced", "Cloud-Daten übernommen");
-    } else if (choice === "local" && !(await upload(remote))) {
+      setData(remote.data);
+    }
+    const remoteTime = remote.exists ? Date.parse(remote.data.updatedAt) : NaN;
+    touchData(
+      Number.isFinite(remoteTime)
+        ? Math.max(Date.now(), remoteTime + 1)
+        : Date.now(),
+    );
+    persist();
+    config.dirty = true;
+    storeConfig();
+    onChange(true);
+    if (!(await upload(remote))) {
+      const current = await readRemote();
+      if (config !== active) return;
       setState(
         "conflict",
         "Die Cloud-Datei wurde erneut geändert. Bitte nochmals prüfen.",
+        conflictDetails(current),
       );
     }
   } catch (error) {

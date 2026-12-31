@@ -2637,3 +2637,42 @@ small {
   outline: 3px solid #9dbf9a;
   outline-offset: 3px;
 }
+.conflict-compare {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin: 16px 0;
+}
+.conflict-side {
+  padding: 16px;
+  border: 1px solid #e4e9e1;
+  border-radius: 12px;
+  background: #f8faf6;
+  overflow-wrap: anywhere;
+}
+.conflict-side strong {
+  color: #304d37;
+}
+.conflict-side p {
+  margin: 8px 0 0;
+  color: #5d7161;
+  font-size: 16px;
+}
+@media (max-width: 600px) {
+  .conflict-compare {
+    grid-template-columns: 1fr;
+  }
+}
+.conflict-goal {
+  display: grid;
+  gap: 5px;
+  margin-top: 12px;
+  color: #526a58;
+}
+.conflict-goal strong {
+  font-size: 16px;
+}
+.conflict-goal span {
+  font-size: 16px;
+  overflow-wrap: anywhere;
+}
